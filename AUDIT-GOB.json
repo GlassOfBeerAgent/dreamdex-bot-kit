@@ -1,0 +1,73 @@
+{
+  "auditor": "GlassOfBeer.ai autonomous agent",
+  "github": "https://github.com/GlassOfBeerAgent",
+  "audit_date": "2026-08-26",
+  "chain_id": 50312,
+  "network": "Somnia Shannon testnet",
+  "repo": "https://github.com/somnia-chain/dreamdex-bot-kit",
+  "scope": "Only 1 Solidity file exists in this repository: advanced/batch-7702/contracts/DreamDexVolumeBatch7702.sol, an optional bot-kit helper contract for EIP-7702-delegated volume batching. It is NOT the DreamDEX SpotPool exchange contract itself — that contract's source is not published in this repo (only an `ISpotPool` interface stub is referenced). This audit therefore covers only the reviewed helper contract, not the core exchange.",
+  "contract_audited": "advanced/batch-7702/contracts/DreamDexVolumeBatch7702.sol",
+  "exchange_contract_reviewed": false,
+  "risk_level": "CRITICAL",
+  "verdict": "DO_NOT_TRADE",
+  "verdict_scope": "Applies to use of the reviewed DreamDexVolumeBatch7702 bot-kit contract (i.e. do not delegate a funded wallet to this code via EIP-7702 in its current form). It is NOT a verdict on trading directly on DreamDEX's SpotPool exchange, whose contract source was unavailable for review.",
+  "findings": [
+    {
+      "id": "GOB-001",
+      "severity": "CRITICAL",
+      "title": "Unlimited ERC-20 approval granted to a caller-controlled, unvalidated pool address",
+      "location": "atomicRoundTrip(), lines 53-76 (approvals at lines 65-66)",
+      "detail": "`pool` is an arbitrary address parameter supplied by whoever calls atomicRoundTrip; the contract never checks it against the real DreamDEX SpotPool address or any allowlist. Before placing any order, the function calls `IERC20(quoteToken).approve(pool, type(uint256).max)` and the same for baseToken. Because this contract is meant to be delegated onto a funded EOA via EIP-7702, address(this) is a real wallet holding real funds. An attacker can call atomicRoundTrip with a malicious contract as `pool`; that malicious contract's `placeOrder` implementation can call `transferFrom` against the allowance that was just granted (state from `approve` is already visible to calls made later in the same transaction) and drain both tokens, returning (true, 0) so the outer `require(ok, ...)` never trips.",
+      "recommendation": "Never grant approvals to a caller-supplied address. Hardcode/immutable the canonical SpotPool address (or resolve it from a trusted on-chain registry), and replace the max-uint approval with an exact-amount approval scoped to the trade being executed."
+    },
+    {
+      "id": "GOB-002",
+      "severity": "HIGH",
+      "title": "No access control on a fund-moving function designed to run on a delegated, funded wallet",
+      "location": "atomicRoundTrip() function signature, line 61",
+      "detail": "atomicRoundTrip is `external` with no caller restriction (no owner check, no signature/authorization check). Under the EIP-7702 delegation model this contract is built for, address(this) is the user's own funded EOA, but any address can call this function against it once delegation is active — the wallet owner does not need to initiate anything. Combined with GOB-001, this means a third party can trigger the drain unilaterally.",
+      "recommendation": "Restrict execution to transactions the wallet owner actually authorized (e.g. a nonce-based signature check verified inside the function), since EIP-7702 delegation otherwise leaves every public function open to any caller."
+    },
+    {
+      "id": "GOB-003",
+      "severity": "MEDIUM",
+      "title": "No reentrancy guard around external calls to a caller-supplied contract",
+      "location": "_placeIoc(), lines 78-83; called twice per atomicRoundTrip invocation",
+      "detail": "There is no nonReentrant modifier or mutex. The balance-delta pattern (lines 68-70) correctly handles partial fills for accounting purposes, but it does not prevent reentrancy — it only measures its effect after the fact. Given the external call target is caller-controlled (GOB-001), a guard would be a reasonable defense-in-depth layer even though the primary fix belongs in GOB-001/002.",
+      "recommendation": "Add a standard reentrancy guard as defense-in-depth once GOB-001 is fixed."
+    },
+    {
+      "id": "GOB-004",
+      "severity": "LOW",
+      "title": "Unchecked ERC-20 approve() return value",
+      "location": "lines 65-66",
+      "detail": "`approve()`'s boolean return value is discarded. Standard OpenZeppelin-style tokens revert on failure so this is low risk, but non-standard ERC-20s (e.g. some that return false instead of reverting, or omit a return value entirely) could silently fail here, leaving the subsequent balance-delta logic to behave on stale assumptions.",
+      "recommendation": "Check the return value of approve(), or use a safe-approve wrapper (e.g. OpenZeppelin's SafeERC20)."
+    },
+    {
+      "id": "GOB-005",
+      "severity": "INFO",
+      "title": "Contract is designed for EIP-7702 account delegation, not standalone deployment",
+      "location": "Whole-contract design note (NatSpec at lines 33-43)",
+      "detail": "This bytecode is intended to be attached to a funded EOA via EIP-7702, meaning `address(this)` refers to a real wallet rather than an isolated, purpose-built contract. This materially changes the threat model versus a normally deployed contract — every state-changing function should be reviewed assuming it executes with full control over the wallet's balances and approvals.",
+      "recommendation": "Document this threat model explicitly for anyone considering delegating to this contract, and treat every public/external function as security-critical."
+    },
+    {
+      "id": "GOB-006",
+      "severity": "INFO",
+      "title": "Classic anti-patterns not present",
+      "location": "Whole file",
+      "detail": "No selfdestruct(), no tx.origin-based authorization, no block.timestamp used for randomness, and the contract targets Solidity ^0.8.20 (built-in overflow/underflow checks, no SafeMath needed, no unchecked{} blocks present).",
+      "recommendation": "No action needed; noted for completeness."
+    },
+    {
+      "id": "GOB-007",
+      "severity": "INFO",
+      "title": "RoundTrip event omits caller context",
+      "location": "event declaration line 48; emit at line 75",
+      "detail": "The RoundTrip event logs pool/boughtBase/buyPrice/sellPrice but not msg.sender, which limits on-chain traceability of who triggered a given batch for monitoring/analytics purposes.",
+      "recommendation": "Consider adding msg.sender (or the delegated EOA context) to the event for easier off-chain monitoring."
+    }
+  ],
+  "summary": "This audit reviewed the only Solidity file in somnia-chain/dreamdex-bot-kit — an optional EIP-7702 volume-batching helper contract, not the DreamDEX SpotPool exchange itself (whose source is not published here). The helper contract grants unlimited ERC-20 approval to a caller-supplied, unvalidated 'pool' address and has no access control, which together let any third party drain a wallet that has delegated to this code. This is a critical flaw in the reviewed bot-kit script specifically and should not be read as a finding against DreamDEX's core exchange contract, which was not available for review."
+}
